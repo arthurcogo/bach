@@ -21,6 +21,7 @@ import textwrap
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 
 os.environ.setdefault("DOCKER_CLI_HINTS", "false")
@@ -1812,6 +1813,90 @@ def run_container_with_cleanup(
 
 # ---------- subcommands ----------
 
+def cmd_notify() -> None:
+    dashboard = f"http://127.0.0.1:{PROXY_DASH_PORT}"
+
+    if not shutil.which("alerter"):
+        sys.exit("bach: alerter not found — brew install vjeantet/tap/alerter")
+
+    def get_csrf() -> str:
+        req = urllib.request.Request(f"{dashboard}/csrf")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.read().decode().strip()
+
+    def approve(project: str, host: str) -> None:
+        try:
+            csrf = get_csrf()
+            url = f"{dashboard}/approve?project={urllib.parse.quote(project)}&host={urllib.parse.quote(host)}"
+            req = urllib.request.Request(url, method="POST", data=b"")
+            req.add_header("X-CSRF-Token", csrf)
+            urllib.request.urlopen(req, timeout=5)
+            print(f"bach: approved  {host}  [{project}]")
+        except Exception as e:
+            print(f"bach: approve failed: {e}", file=sys.stderr)
+
+    def handle(project: str, host: str) -> None:
+        result = subprocess.run(
+            [
+                "alerter",
+                "--title", "bach: allow?",
+                "--message", host,
+                "--subtitle", f"project: {project}",
+                "--timeout", "10",
+            ],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        if result == "@CONTENTCLICKED":
+            approve(project, host)
+
+    in_flight: set[tuple[str, str]] = set()
+    lock = threading.Lock()
+
+    def on_pending(project: str, host: str) -> None:
+        key = (project, host)
+        with lock:
+            if key in in_flight:
+                return
+            in_flight.add(key)
+
+        def _work() -> None:
+            try:
+                handle(project, host)
+            finally:
+                with lock:
+                    in_flight.discard(key)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    seen_ids: set[str] = set()
+    print(f"bach: watching {dashboard}  (ctrl-c to stop)")
+    while True:
+        try:
+            req = urllib.request.Request(f"{dashboard}/events")
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                for raw in resp:
+                    line = raw.decode().strip()
+                    if not line.startswith("data: "):
+                        continue
+                    try:
+                        ev = json.loads(line[6:])
+                    except json.JSONDecodeError:
+                        continue
+                    if ev.get("status") != "pending":
+                        continue
+                    ev_id = ev.get("id", "")
+                    if ev_id in seen_ids:
+                        continue
+                    seen_ids.add(ev_id)
+                    on_pending(ev.get("project", "?"), ev.get("host", "?"))
+        except KeyboardInterrupt:
+            print("\nbach: notify stopped")
+            return
+        except Exception as e:
+            print(f"bach: proxy connection lost ({e}), retrying in 3s...", file=sys.stderr)
+            time.sleep(3)
+
+
 def cmd_status(backend: Backend) -> None:
     root, cfg = find_project()
     print(f"project: {root.name}  ({root})")
@@ -1973,6 +2058,9 @@ SUBCOMMANDS
                           the image — bach caches the current binary
                           on the host and mounts it in, so claude updates
                           need no rebuild.)
+  notify                  Watch the proxy for pending requests and show a
+                          macOS notification; click to approve (10s timeout,
+                          no click = no action). Requires: brew install alerter.
   setup-claude-token      One-time setup: mint a long-lived Claude Code OAuth
                           token via `claude setup-token` on the host and store
                           it in the macOS keychain. Required before the first
@@ -2064,6 +2152,9 @@ def main() -> None:
     # Subcommands that don't need a project or backend resolved.
     if args and args[0] == "setup-claude-token":
         cmd_setup_claude_token()
+        return
+    if args and args[0] == "notify":
+        cmd_notify()
         return
 
     root, cfg = find_project()
