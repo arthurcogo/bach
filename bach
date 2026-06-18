@@ -658,9 +658,9 @@ def to_https_remote(url: str) -> str:
 
 def host_gh_token() -> str | None:
     """Return the host's `gh auth token` if available. Used to propagate the
-    user's GitHub auth into every session as GH_TOKEN, so `gh` and `git push`
-    over HTTPS work without bind-mounting host config. Silent if gh is absent
-    or the user isn't logged in — github access is optional."""
+    user's GitHub auth into every session as GH_TOKEN (for gh/git) and
+    GITHUB_TOKEN (for mise, which checks that variable for authenticated GitHub
+    API requests). Silent if gh is absent or the user isn't logged in."""
     if shutil.which("gh") is None:
         return None
     res = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
@@ -1629,9 +1629,11 @@ def session(root: pathlib.Path, cfg: dict, command: list[str], backend: Backend,
     # Propagate host gh auth into the session. With this set, the system-wide
     # git credential helper baked into bach:base (`!gh auth git-credential`)
     # transparently uses the same token for `git push` to github.com.
+    # GITHUB_TOKEN is also set so mise can make authenticated GitHub API
+    # requests (mise checks MISE_GITHUB_TOKEN/GITHUB_TOKEN, not GH_TOKEN).
     gh_token = host_gh_token()
     if gh_token:
-        cmd += ["-e", f"GH_TOKEN={gh_token}"]
+        cmd += ["-e", f"GH_TOKEN={gh_token}", "-e", f"GITHUB_TOKEN={gh_token}"]
 
     git_name, git_email = host_git_identity(root)
     if git_name:
