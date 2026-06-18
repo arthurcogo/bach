@@ -36,20 +36,22 @@ fi
 # unset, no `model` key is written and claude uses its own default. The value
 # is validated by the wrapper (no quotes/backslashes), so direct interpolation
 # into the JSON is safe.
-model_line=""
+# bach's default settings. The user can override ANY of them (and add anything
+# else: statusLine, enabledPlugins, hooks, ...): mount a JSON at
+# $CLAUDE_DIR/settings-overlay.json and it is deep-merged ON TOP of these, so
+# overlay keys win on conflict. Mount any scripts/dirs the overlay references
+# separately.
+defaults=$(jq -n '{skipAutoPermissionPrompt:true, awaySummaryEnabled:false,
+                   permissions:{defaultMode:"auto"}}')
 if [ -n "${BACH_CLAUDE_MODEL:-}" ]; then
-    model_line="\"model\": \"$BACH_CLAUDE_MODEL\","
+    defaults=$(printf '%s' "$defaults" | jq --arg m "$BACH_CLAUDE_MODEL" '.model=$m')
 fi
-cat > "$CLAUDE_DIR/settings.json" <<EOF
-{
-  "skipAutoPermissionPrompt": true,
-  "awaySummaryEnabled": false,
-  $model_line
-  "permissions": {
-    "defaultMode": "auto"
-  }
-}
-EOF
+overlay='{}'
+if [ -f "$CLAUDE_DIR/settings-overlay.json" ]; then
+    overlay=$(cat "$CLAUDE_DIR/settings-overlay.json")
+fi
+# defaults first, overlay second → user overlay wins on conflict (deep merge)
+printf '%s\n%s' "$defaults" "$overlay" | jq -s '.[0] * .[1]' > "$CLAUDE_DIR/settings.json"
 chown agent:agent "$CLAUDE_DIR/settings.json"
 
 # Claude binary: bach keeps a host-side cache of linux claude builds, mounted
