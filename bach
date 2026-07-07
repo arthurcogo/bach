@@ -1538,7 +1538,9 @@ def session(root: pathlib.Path, cfg: dict, command: list[str], backend: Backend,
     # Clone mode mounts .git RO at /host-git; entrypoint clones into /work
     # (container-ephemeral) and retargets origin to the host's remote URL so
     # pushes go to GitHub via the proxy.
-    mode = cfg.get("source_mode", "auto")
+    # BACH_SOURCE_MODE env overrides the config (lets you defeat a repo-committed
+    # source_mode without editing .bach.toml, e.g. force bind on a clone repo).
+    mode = os.environ.get("BACH_SOURCE_MODE") or cfg.get("source_mode", "auto")
     if mode not in ("auto", "clone", "bind"):
         sys.exit(f"bach: invalid source_mode {mode!r} (want auto|clone|bind)")
     git_dir = root / ".git"
