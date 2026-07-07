@@ -129,8 +129,9 @@ ready to go.
 
 Open the dashboard at **http://127.0.0.1:8081/** in a browser. When Claude
 (or anything in the sandbox) tries to reach a host that isn't on the
-project's allowlist, the request is held there for ~5 seconds waiting for
-your click. Approve it and it's allowed for 10 minutes; ignore it and it gets
+project's allowlist, the request is held there for ~10 seconds waiting for
+your click (configurable via `proxy_hold_seconds` in the user-level config).
+Approve it and it's allowed for 10 minutes; ignore it and it gets
 a 403. To stop approving the same hosts over and over, add them to
 `allowlist` in the project's `.bach.toml` (see below).
 
@@ -147,6 +148,10 @@ bach c --resume         # claude with args
 bach run pnpm install   # one-off command in a fresh session
 bach exec               # attach a shell to an already-running session
 bach exec ls /work      # one-off command in a running session
+bach paste              # host clipboard -> file in the session's /shared dir
+bach send <file>        # host file -> session's /shared dir (path on clipboard)
+bach recv               # pick a file from /shared -> host clipboard / Finder
+bach recv -w            # watch /shared, deliver every new file until ^C
 bach ps                 # list running sessions for this project
 bach up                 # start proxy + services from .bach.toml
 bach down               # stop this project's services
@@ -163,6 +168,35 @@ packages.
 
 Multiple sessions are fine: run several projects at once, or several sessions
 of the same project side by side.
+
+### The shared directory
+
+Every session gets its own host directory at
+`~/.local/share/bach/shares/<session>/`, mounted read-write inside the
+container at `/shared`. The staged CLAUDE.md tells
+claude to write anything you need to see outside the container (reports,
+images, rendered output, patches) there, so it shows up on your Mac the
+moment it's written.
+
+It works the other way too: `bach paste` saves your current clipboard — text
+or an image — as a file in a running session's `/shared`, then puts the
+in-container path (`/shared/paste-<timestamp>.png`) on your clipboard so you
+can paste it straight into claude. `bach send <file>` does the same for any
+host file. With several sessions running you get a picker, or target one
+with `--to <name>` / `$BACH_SESSION`.
+
+And for the return trip: `bach recv` picks a file from a running session's
+`/shared` (a picker when there's more than one) and delivers it your way:
+`-c` content onto your clipboard (text, images, PDFs; errors on other
+binary), `-f` a copy in your current directory (won't overwrite),
+`-F <filename>` a copy at that name, `-o` a reveal in Finder. With no flag
+it asks you per file (c/f/o). `bach recv -w` watches instead, delivering
+every new file as claude writes it until you ^C; `-1`/`--once` waits for
+just the first new file and exits.
+
+The directory is removed on session exit only if it's empty; anything left
+in it survives for 7 days after the session ends, then gets reaped by a
+later bach invocation.
 
 ## Source mode
 
@@ -203,6 +237,9 @@ source_mode = "auto"                # auto (default) | clone | bind. See *Source
 image = "bach:base"                 # override the base image
 mise_cache = true                   # share host mise tool cache (default true)
 claude_model = "opus"               # pin claude's default model (unset = claude's own default)
+notify_sound = "Ping"               # play this macOS system sound (or an audio file
+                                    # path) when the proxy holds a request pending
+                                    # approval (unset = silent, the default)
 
 # Forwarded ports. bach auto-assigns a host port (first free from 4100
 # upwards) per named entry and the proxy dashboard renders a clickable
@@ -242,7 +279,7 @@ allowlist = [
 ]
 
 # Denylist: same pattern syntax as allowlist. Matching hosts are rejected
-# immediately (no 5-second pending hold). User can still allow them ad-hoc
+# immediately (no pending hold). User can still allow them ad-hoc
 # from the dashboard — manual approvals always override the denylist.
 denylist = [
   "*.tracker.example",
@@ -314,7 +351,12 @@ Merge rules:
 - Tables merge by key, later wins per key: `env`, `aliases`. `[services.<name>]`
   is replace-by-name (project-level service spec fully replaces user-level one
   with the same name; no deep merge of `env`/`volumes`/...).
-- Scalars last-wins: `image`, `mise_cache`, `claude_model`.
+- Scalars last-wins: `image`, `mise_cache`, `claude_model`, `notify_sound`.
+
+A few settings are user-level only because one proxy serves every project:
+`proxy_port`, `proxy_dash_port`, and `proxy_hold_seconds` (how long an
+unlisted request is held awaiting dashboard approval before rejection;
+default 10).
 
 Example — neovim in every session:
 
@@ -372,8 +414,12 @@ to bounce services.
   internet. The only egress is via `bach-proxy`.
 - **Proxy** (`bach-proxy`, Go, in `proxy/`): HTTP + CONNECT, per-project
   hostname allowlist enforced by source CIDR, DNS-rebinding protection (refuses
-  resolutions that hit private ranges), 5s pending-approval window, 10min
-  temp-allow on approval. Dashboard on `127.0.0.1:8081` (host-side only;
+  resolutions that hit private ranges), pending-approval window (default 10s,
+  `proxy_hold_seconds` in the user-level config), 10min
+  temp-allow on approval. If a hold times out unanswered, retries for that
+  host are rejected immediately for the next 60s instead of being re-held;
+  once a temp-allow expires the next request starts a fresh approval window.
+  Dashboard on `127.0.0.1:8081` (host-side only;
   containers can't reach it).
   A single dual-homed `bach-proxy` container sits on a shared `bach-internet`
   bridge plus every project network; reachable as `bach-proxy:8080` by DNS.
@@ -403,6 +449,7 @@ to bounce services.
 ## Host paths
 
 ```
+~/.local/share/bach/shares/<session>/          # per-session RW share (/shared in container)
 ~/.local/share/bach/cache/mise/                # shared mise tool cache
 ~/.local/share/bach/cache/claude/              # cached claude binaries (auto-updated)
 ~/.local/share/bach/cache/projects/<proj>/     # per-project [[cache]] data
