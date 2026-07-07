@@ -150,7 +150,7 @@ bach exec               # attach a shell to an already-running session
 bach exec ls /work      # one-off command in a running session
 bach paste              # host clipboard -> file in the session's /shared dir
 bach send <file>        # host file -> session's /shared dir (path on clipboard)
-bach recv               # pick a file from /shared -> host clipboard / Finder
+bach recv               # pick a file from /shared -> clipboard / file / app / Finder
 bach recv -w            # watch /shared, deliver every new file until ^C
 bach ps                 # list running sessions for this project
 bach up                 # start proxy + services from .bach.toml
@@ -189,8 +189,9 @@ And for the return trip: `bach recv` picks a file from a running session's
 `/shared` (a picker when there's more than one) and delivers it your way:
 `-c` content onto your clipboard (text, images, PDFs; errors on other
 binary), `-f` a copy in your current directory (won't overwrite),
-`-F <filename>` a copy at that name, `-o` a reveal in Finder. With no flag
-it asks you per file (c/f/o). `bach recv -w` watches instead, delivering
+`-F <filename>` a copy at that name, `-o` opened in its default app (an
+HTML report straight into your browser), `-r` a reveal in Finder. With no
+flag it asks you per file (c/f/o/r). `bach recv -w` watches instead, delivering
 every new file as claude writes it until you ^C; `-1`/`--once` waits for
 just the first new file and exits.
 

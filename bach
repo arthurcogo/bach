@@ -2375,24 +2375,26 @@ def _prompt_delivery(path: pathlib.Path) -> str:
     """Ask the user how to deliver a share-dir file. Only offered when no
     -c/-f/-F/-o flag was given."""
     if not sys.stdin.isatty():
-        sys.exit("bach: recv: no delivery flag and no TTY to ask; use -c, -f, -F <name> or -o")
+        sys.exit("bach: recv: no delivery flag and no TTY to ask; use -c, -f, -F <name>, -o or -r")
     while True:
         try:
             raw = input(
-                f"{path.name}: deliver to [c]lipboard, write [f]ile here, or [o]pen in Finder? "
+                f"{path.name}: deliver to [c]lipboard, write [f]ile here, "
+                "[o]pen in default app, or [r]eveal in Finder? "
             ).strip().lower()
         except (EOFError, KeyboardInterrupt):
             print(file=sys.stderr)
             sys.exit(1)
-        if raw in ("c", "f", "o"):
-            return {"c": "clipboard", "f": "file", "o": "finder"}[raw]
-        print("invalid — c, f or o", file=sys.stderr)
+        if raw in ("c", "f", "o", "r"):
+            return {"c": "clipboard", "f": "file", "o": "app", "r": "finder"}[raw]
+        print("invalid — c, f, o or r", file=sys.stderr)
 
 def _deliver_share_file(path: pathlib.Path, mode: str | None, dest: str | None = None) -> bool:
     """Hand a share-dir file to the host. mode: "clipboard" puts the content
     on the clipboard (False if it won't fit — binary), "file" copies it to
     `dest` (or ./<name>, refusing to overwrite when the name wasn't explicit),
-    "finder" reveals it in Finder, None prompts the user."""
+    "app" opens it in its default app, "finder" reveals it in Finder,
+    None prompts the user."""
     if mode is None:
         mode = _prompt_delivery(path)
     if mode == "clipboard":
@@ -2405,6 +2407,10 @@ def _deliver_share_file(path: pathlib.Path, mode: str | None, dest: str | None =
             file=sys.stderr,
         )
         return False
+    if mode == "app":
+        subprocess.run(["open", str(path)])
+        print(f"bach: opened {path.name} in its default app")
+        return True
     if mode == "finder":
         subprocess.run(["open", "-R", str(path)])
         print(f"bach: revealed {path} in Finder")
@@ -2482,8 +2488,8 @@ def cmd_recv(backend: Backend, args: list[str]) -> None:
     """Pick a file from a running session's /shared dir (default), or watch
     for new files (-w: every new file until ^C; -1/--once: just the first),
     and deliver each via _deliver_share_file. -c = clipboard, -f = copy to
-    ./<name>, -F <filename> = copy to <filename>, -o = reveal in Finder;
-    with none of those the user is prompted per file."""
+    ./<name>, -F <filename> = copy to <filename>, -o = open in default app,
+    -r = reveal in Finder; with none of those the user is prompted per file."""
     target_session = os.environ.get("BACH_SESSION")
     mode: str | None = None  # None = prompt per file
     dest: str | None = None
@@ -2510,6 +2516,8 @@ def cmd_recv(backend: Backend, args: list[str]) -> None:
             i += 2
             continue
         elif a in ("-o", "--open"):
+            mode, dest = "app", None
+        elif a in ("-r", "--reveal"):
             mode, dest = "finder", None
         elif a in ("-w", "--watch"):
             watch = "watch"
@@ -2580,7 +2588,7 @@ SUBCOMMANDS
                           Copy a host file into a running session's /shared
                           dir and copy the in-container path to the clipboard.
                           Like paste, but for a file.
-  recv [--to <name>] [-w|-1] [-c|-f|-F <filename>|-o]
+  recv [--to <name>] [-w|-1] [-c|-f|-F <filename>|-o|-r]
                           Fetch a file from a running session's /shared dir:
                           pick from the existing files (default; picker when
                           there's more than one), or watch for new files with
@@ -2589,8 +2597,8 @@ SUBCOMMANDS
                           Delivery: -c content to the clipboard (text, image,
                           pdf; error on other binary), -f copy to ./<name>
                           (won't overwrite), -F <filename> copy to <filename>,
-                          -o reveal in Finder. With none of those, you're
-                          asked per file (c/f/o).
+                          -o open in the default app, -r reveal in Finder.
+                          With none of those, you're asked per file (c/f/o/r).
   ps                      List this project's running session containers.
 
   up                      Start the proxy + backend services from .bach.toml.
