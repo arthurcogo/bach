@@ -1373,7 +1373,7 @@ def stage_claude_md(rt: pathlib.Path) -> None:
 def cache_slug(p: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", p.lower()).strip("-") or "cache"
 
-def setup_caches(cfg: dict, root: pathlib.Path, rt: pathlib.Path) -> list[str]:
+def setup_caches(cfg: dict, root: pathlib.Path, rt: pathlib.Path, *, bind_source: bool = False) -> list[str]:
     """Translate [[cache]] entries into docker-run flags. Modes:
       - rw: plain bind-mount of host cache dir at /work/<path>.
       - ro: bind-mount read-only.
@@ -1382,6 +1382,14 @@ def setup_caches(cfg: dict, root: pathlib.Path, rt: pathlib.Path) -> list[str]:
         /work/<path> -> base on clean exit (promote, last-writer-wins).
         Each session has its own writable copy in /work, so concurrent
         sessions can't corrupt each other mid-build.
+
+    When the source is bind-mounted (bind_source=True), /work IS the host
+    tree: overlay warm/promote would rsync Linux build artifacts into the
+    host checkout and pull host (macOS) artifacts back into the shared cache
+    base. Instead, overlay entries are downgraded to rw — the cache dir is
+    bind-mounted directly over /work/<path>, shadowing the host dir inside
+    the container and leaving the host tree untouched. Tradeoff: concurrent
+    sessions of the same project share the cache mid-build.
 
     All entries go in the manifest. Overlay lines stay two-field (slug,
     target) so an older baked-in entrypoint still parses them; rw/ro lines
@@ -1400,6 +1408,9 @@ def setup_caches(cfg: dict, root: pathlib.Path, rt: pathlib.Path) -> list[str]:
         mode = c.get("mode", "overlay")
         if mode not in ("rw", "ro", "overlay"):
             raise RuntimeError(f"bach: unknown cache mode {mode!r} for {path!r}")
+        if mode == "overlay" and bind_source:
+            print(f"bach: cache '{path}': overlay -> rw (bind source mode)", file=sys.stderr)
+            mode = "rw"
         slug = cache_slug(path)
         host_dir = BACH_DATA / "cache" / "projects" / root.name / slug
         host_dir.mkdir(parents=True, exist_ok=True)
@@ -1544,10 +1555,26 @@ def session(root: pathlib.Path, cfg: dict, command: list[str], backend: Backend,
     if mode not in ("auto", "clone", "bind"):
         sys.exit(f"bach: invalid source_mode {mode!r} (want auto|clone|bind)")
     git_dir = root / ".git"
-    has_git = git_dir.is_dir()
-    if mode == "clone" and not has_git:
-        sys.exit(f"bach: source_mode=clone but no .git in {root}")
-    use_clone = mode != "bind" and has_git
+    # Normal repo: .git is a dir. Worktree: .git is a file (`gitdir: ...`)
+    # pointing into the main repo's common git dir (objects/refs + this
+    # worktree's per-worktree dir all live under it) at a host-absolute path.
+    has_git = git_dir.exists()
+    is_worktree = has_git and git_dir.is_file()
+    git_common_dir = None
+    if is_worktree:
+        git_common_dir = subprocess.run(
+            ["git", "-C", str(root), "rev-parse",
+             "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+    # Clone mode rebuilds a repo from a single git dir mount; the worktree
+    # split layout isn't supported there. Bind handles worktrees (below).
+    if mode == "clone":
+        if not has_git:
+            sys.exit(f"bach: source_mode=clone but no .git in {root}")
+        if is_worktree:
+            sys.exit(f"bach: source_mode=clone unsupported in a git worktree ({root}); use source_mode=bind")
+    use_clone = mode != "bind" and has_git and not is_worktree
     if mode == "auto" and not has_git:
         print(f"bach: no .git in {root.name}, using bind mode", file=sys.stderr)
 
@@ -1616,6 +1643,17 @@ def session(root: pathlib.Path, cfg: dict, command: list[str], backend: Backend,
         ]
     else:
         cmd += ["--mount", f"type=bind,source={root},target=/work"]
+        if is_worktree:
+            # /work/.git is a file pointing to <common>/worktrees/<name> at a
+            # host-absolute path; that per-worktree dir's `commondir` points
+            # back to <common>. Mount the common dir at its own host-absolute
+            # path inside the container so both pointers resolve unchanged —
+            # no need to rewrite the host's .git file or commondir. The
+            # entrypoint marks it safe.directory (VirtioFS keeps host uid).
+            cmd += [
+                "--mount", f"type=bind,source={git_common_dir},target={git_common_dir}",
+                "-e", f"BACH_GIT_COMMON_DIR={git_common_dir}",
+            ]
 
     # LANG/LC_ALL are intentionally NOT propagated from the host: the container
     # only generates en_US.UTF-8 (set via ENV in the Dockerfile) and propagating
@@ -1672,7 +1710,7 @@ def session(root: pathlib.Path, cfg: dict, command: list[str], backend: Backend,
     rt = runtime_dir()
     stage_claude_md(rt)
     stage_files(cfg)
-    cmd += setup_caches(cfg, root, rt)
+    cmd += setup_caches(cfg, root, rt, bind_source=not use_clone)
     cmd += ["--mount", f"type=bind,source={rt},target=/bach-runtime,readonly"]
 
     proj_history = PROJECTS_HOST / root.name

@@ -76,6 +76,16 @@ if [ -n "${BACH_GIT_EMAIL:-}" ]; then
     git config --system user.email "$BACH_GIT_EMAIL"
 fi
 
+# Bind mode: /work (and, for git worktrees, the mounted git common dir) is
+# owned by the host uid via VirtioFS, not by agent — git refuses to touch it
+# ("dubious ownership") without safe.directory. System scope so it applies
+# to agent. Clone mode doesn't need it (/work is agent-owned) but it's
+# harmless there.
+git config --system --add safe.directory /work
+if [ -n "${BACH_GIT_COMMON_DIR:-}" ]; then
+    git config --system --add safe.directory "$BACH_GIT_COMMON_DIR"
+fi
+
 # Seed gh config so commands like `gh repo clone owner/repo` default to HTTPS
 # (matching the credential helper). Auth itself comes from GH_TOKEN env set
 # by the wrapper.
