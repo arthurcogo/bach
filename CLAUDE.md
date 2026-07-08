@@ -218,6 +218,7 @@ When `.bach.toml` has `apt_packages`, the wrapper generates a tiny Dockerfile (`
 - `bach up` / `bach down` — start/stop the proxy + backend services for the project.
 - `bach status` — project, backend, proxy, and service state.
 - `bach log` — `docker logs --tail 50 bach-proxy`.
+- `bach proxy` — open the proxy dashboard (`http://127.0.0.1:<dash_port>/`) in the default browser via `open`. Errors if the proxy container isn't running.
 - `bach build [--cache]` — rebuild `bach:base` from this repo's Dockerfile, from scratch by default (`--no-cache`). Pass `--cache` to reuse the layer cache. Per-project images auto-invalidate on next session (their hash includes the base image digest). Claude updates don't need this — the binary comes from the host-side cache, not the image.
 
 Source mode is set via `.bach.toml` `source_mode = "auto" | "clone" | "bind"` (default `auto`). No CLI flag — was previously `--no-clone`, removed in favour of the TOML knob.

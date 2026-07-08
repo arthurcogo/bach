@@ -157,6 +157,7 @@ bach up                 # start proxy + services from .bach.toml
 bach down               # stop this project's services
 bach status             # project, backend, proxy, services
 bach log                # tail the bach-proxy log
+bach proxy              # open the proxy dashboard in the default browser
 bach build              # rebuild bach:base (only needed when this repo changes)
 ```
 
