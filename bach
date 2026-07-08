@@ -269,6 +269,57 @@ def project_id(root: pathlib.Path) -> str:
 def cn(root: pathlib.Path, suffix: str) -> str:
     return f"{project_id(root)}-{suffix}"
 
+def short_session(name: str) -> str:
+    """Session container name -> the short suffix after `-session-` (e.g.
+    `bach-myproj-session-feature-x` -> `feature-x`)."""
+    marker = "-session-"
+    i = name.rfind(marker)
+    return name[i + len(marker):] if i >= 0 else name
+
+# Petname pools for session names when git offers nothing meaningful, and
+# for live-name collisions. Musical direction + instrument (`allegro-viola`)
+# — pronounceable and memorable where random hex was not. All words are
+# [a-z]-only so they survive sanitisation and stay --hostname-safe.
+PET_ADJECTIVES = [
+    "adagio", "allegro", "andante", "animato", "brioso", "calmato",
+    "dolce", "forte", "furioso", "giocoso", "grave", "largo",
+    "legato", "lento", "maestoso", "marcato", "mezzo", "presto",
+    "rubato", "segue", "tenuto", "tutti", "vivace", "vivo",
+]
+PET_NOUNS = [
+    "banjo", "bassoon", "bell", "bugle", "cello", "chime",
+    "cornet", "drum", "fiddle", "fife", "flute", "gong",
+    "harp", "horn", "lute", "lyre", "marimba", "oboe",
+    "ocarina", "organ", "piano", "piccolo", "sitar", "viola",
+]
+
+def petname() -> str:
+    return f"{secrets.choice(PET_ADJECTIVES)}-{secrets.choice(PET_NOUNS)}"
+
+def session_suffix(root: pathlib.Path, is_worktree: bool) -> str | None:
+    """Human-meaningful session suffix: the git worktree name when the
+    project root is a worktree, else the checked-out branch name. None when
+    neither applies (no git, detached HEAD, unusable after sanitising) —
+    the caller falls back to a petname. Sanitised to the [a-z0-9-] set
+    that's safe for both container names and --hostname."""
+    raw = ""
+    if is_worktree:
+        # Per-worktree git dir is <common>/worktrees/<name>; <name> is the
+        # worktree's registered name (basename of its path at `worktree add`).
+        git_dir = subprocess.run(
+            ["git", "-C", str(root), "rev-parse",
+             "--path-format=absolute", "--git-dir"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        raw = pathlib.Path(git_dir).name if git_dir else ""
+    if not raw and (root / ".git").exists():
+        raw = subprocess.run(
+            ["git", "-C", str(root), "branch", "--show-current"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+    slug = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")[:24].rstrip("-")
+    return slug or None
+
 def set_window_title(title: str) -> dict | None:
     """Set the terminal/tmux window title for the duration of a session.
     Returns an opaque state dict to pass to `restore_window_title`, or None
@@ -725,14 +776,9 @@ def release_session_ports(session: str) -> list[dict]:
 
 def project_port_map(allocations: list[dict], project: str) -> list[dict]:
     """Subset of allocations for one project, in dashboard-shape. `session`
-    is the short hex suffix of the session container name (e.g. `a1b2c3d4`)
+    is the short suffix of the session container name (e.g. `feature-x`)
     so the dashboard can disambiguate concurrent sessions for the same
     project + port name."""
-    def short_session(name: str) -> str:
-        marker = "-session-"
-        i = name.rfind(marker)
-        return name[i + len(marker):] if i >= 0 else name
-
     return [
         {
             "name": a["name"],
@@ -1732,7 +1778,19 @@ def session(root: pathlib.Path, cfg: dict, command: list[str], backend: Backend,
     if mode == "auto" and not has_git:
         print(f"bach: no .git in {root.name}, using bind mode", file=sys.stderr)
 
-    session_name = cn(root, f"session-{secrets.token_hex(4)}")
+    # Session name suffix: worktree name > branch name > petname, so
+    # `bach ps`, window titles, and the dashboard show what a session is
+    # for. Sessions are --rm, so a name collision (second session on the
+    # same branch) can only be a live container; disambiguate by appending
+    # an instrument (`main` -> `main-oboe`), retrying against the small
+    # pool, with random hex as the can't-happen last resort.
+    suffix = session_suffix(root, is_worktree) or petname()
+    session_name = cn(root, f"session-{suffix}")
+    if backend.inspect("container", session_name):
+        for extra in [*(secrets.choice(PET_NOUNS) for _ in range(4)), secrets.token_hex(2)]:
+            session_name = cn(root, f"session-{suffix}-{extra}")
+            if not backend.inspect("container", session_name):
+                break
     mode_label = "clone" if use_clone else "bind"
     print(f"bach: project {root.name}  [backend={backend.name}, src={mode_label}]")
     print(f"bach: session {session_name}")
@@ -1943,8 +2001,7 @@ def run_container_with_cleanup(
     process and skip cleanup). Signals are forwarded to docker so it can
     drain the container; we wait for it to finish and then release ports.
     """
-    short = session_name.rsplit("-", 1)[-1]
-    title_state = set_window_title(f"{root.name}/{short}")
+    title_state = set_window_title(f"{root.name}/{short_session(session_name)}")
 
     proc = subprocess.Popen(cmd)
 
@@ -2228,8 +2285,7 @@ def cmd_exec(backend: Backend, args: list[str]) -> None:
 
     # Set the terminal/tmux window title for the duration of the exec.
     # Can't use execvp here because we need to regain control to restore.
-    short = name.rsplit("-", 1)[-1]
-    title_state = set_window_title(f"{root.name}/{short}")
+    title_state = set_window_title(f"{root.name}/{short_session(name)}")
     try:
         rc = subprocess.call(full)
     finally:
