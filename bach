@@ -298,7 +298,9 @@ def petname() -> str:
 
 def session_suffix(root: pathlib.Path, is_worktree: bool) -> str | None:
     """Human-meaningful session suffix: the git worktree name when the
-    project root is a worktree, else the checked-out branch name. None when
+    project root is a worktree (the parent dir name when the registered
+    worktree name is just a de-collided copy of the project name), else
+    the checked-out branch name. None when
     neither applies (no git, detached HEAD, unusable after sanitising) —
     the caller falls back to a petname. Sanitised to the [a-z0-9-] set
     that's safe for both container names and --hostname."""
@@ -306,12 +308,30 @@ def session_suffix(root: pathlib.Path, is_worktree: bool) -> str | None:
     if is_worktree:
         # Per-worktree git dir is <common>/worktrees/<name>; <name> is the
         # worktree's registered name (basename of its path at `worktree add`).
-        git_dir = subprocess.run(
-            ["git", "-C", str(root), "rev-parse",
-             "--path-format=absolute", "--git-dir"],
+        out = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--path-format=absolute",
+             "--git-dir", "--git-common-dir"],
             capture_output=True, text=True,
-        ).stdout.strip()
+        ).stdout.splitlines()
+        git_dir, common_dir = (out + ["", ""])[:2]
         raw = pathlib.Path(git_dir).name if git_dir else ""
+        # Layouts like worktrees/<proj>/<name>/<proj> give every worktree
+        # the same basename as the main checkout; git de-collides the
+        # registered name to <proj>, <proj>1, <proj>2... — meaningless. The
+        # parent dir carries the identity there, so prefer it when the
+        # registered name is just the main repo's dir name (+ optional
+        # de-collision digits) and the parent isn't itself a generic
+        # container dir or the main repo's own parent (sibling-checkout
+        # layouts like ../myproj2, where the parent is shared and says
+        # nothing about this worktree).
+        main = pathlib.Path(common_dir).parent if common_dir else None
+        if raw and main and re.fullmatch(re.escape(main.name) + r"\d*", raw):
+            parent = root.parent
+            if (parent.name and parent != main.parent
+                    and parent.name.lower().strip(".") != "worktrees"):
+                raw = parent.name
+            else:
+                raw = ""
     if not raw and (root / ".git").exists():
         raw = subprocess.run(
             ["git", "-C", str(root), "branch", "--show-current"],
