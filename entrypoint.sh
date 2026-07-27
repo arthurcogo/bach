@@ -84,6 +84,11 @@ fi
 git config --system --add safe.directory /work
 if [ -n "${BACH_GIT_COMMON_DIR:-}" ]; then
     git config --system --add safe.directory "$BACH_GIT_COMMON_DIR"
+    # The common dir is shared with the host's other worktrees, but only this
+    # session's worktree is mounted — sibling worktree paths don't exist in
+    # here, so `git gc`'s auto worktree prune would delete their admin dirs
+    # and orphan them on the host. Never expire worktrees from inside.
+    git config --system gc.worktreePruneExpire never
 fi
 
 # Seed gh config so commands like `gh repo clone owner/repo` default to HTTPS
